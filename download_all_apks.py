@@ -6,6 +6,7 @@ By default, this script downloads all packages (system + user apps).
 Use --third-party to download only user-installed apps.
 Use --system to download only system apps.
 Use --honor to download only Honor stock apps (com.hihonor.* / com.huawei.* / com.honor.*).
+Use --samsung to download only Samsung stock apps (com.samsung.* / com.sec.* / ...).
 
 Examples:
   python download_all_apks.py
@@ -13,6 +14,8 @@ Examples:
   python download_all_apks.py --system
   python download_all_apks.py --honor
   python download_all_apks.py --honor --system
+  python download_all_apks.py --samsung
+  python download_all_apks.py --samsung --system
   python download_all_apks.py --output apks_backup
 """
 
@@ -31,6 +34,11 @@ PATH_RE = re.compile(r"^package:(/.+\.apk)$")
 # Package prefixes used by Honor devices. Newer (post-2020) Honor models ship
 # com.hihonor.* apps, while older Honor/Huawei models use com.huawei.*.
 HONOR_PREFIXES = ("com.hihonor", "com.huawei", "com.honor")
+
+# Package prefixes used by Samsung devices. Stock apps live under com.samsung.*
+# and com.sec.*, Galaxy accessories under com.samsungaccessory.*, and the
+# Samsung account stack under com.osp.*.
+SAMSUNG_PREFIXES = ("com.samsung", "com.sec", "com.samsungaccessory", "com.osp")
 
 
 def run(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
@@ -84,8 +92,19 @@ def list_packages(third_party_only: bool = False, system_only: bool = False) -> 
     return packages
 
 
-def is_honor_package(package_name: str, prefixes: tuple[str, ...]) -> bool:
+def matches_prefixes(package_name: str, prefixes: tuple[str, ...]) -> bool:
     return any(package_name == p or package_name.startswith(p + ".") for p in prefixes)
+
+
+def vendor_selection(args: argparse.Namespace) -> tuple[str, tuple[str, ...]] | None:
+    """Return (vendor label, package prefixes) for a vendor filter, if any."""
+    if args.honor:
+        prefixes = tuple(args.honor_prefix) if args.honor_prefix else HONOR_PREFIXES
+        return "Honor", prefixes
+    if args.samsung:
+        prefixes = tuple(args.samsung_prefix) if args.samsung_prefix else SAMSUNG_PREFIXES
+        return "Samsung", prefixes
+    return None
 
 
 def get_apk_paths(package_name: str) -> list[str]:
@@ -129,8 +148,9 @@ def pull_apk(remote_path: str, dest_path: Path) -> bool:
 
 def default_output_dir(args: argparse.Namespace) -> str:
     suffixes: list[str] = []
-    if args.honor:
-        suffixes.append("honor")
+    vendor = vendor_selection(args)
+    if vendor:
+        suffixes.append(vendor[0].lower())
     if args.system:
         suffixes.append("system")
     elif args.third_party:
@@ -147,8 +167,9 @@ def describe_selection(args: argparse.Namespace) -> str:
         scope = "system apps"
     else:
         scope = "all apps"
-    if args.honor:
-        return f"Honor apps only ({scope})"
+    vendor = vendor_selection(args)
+    if vendor:
+        return f"{vendor[0]} apps only ({scope})"
     return scope
 
 
@@ -159,7 +180,8 @@ def main() -> None:
         default=None,
         help=(
             "Output directory for downloaded APKs. Defaults to apks_backup for a full dump, "
-            "apks_backup_system, apks_backup_honor, apks_backup_third_party, etc. depending on the mode"
+            "apks_backup_system, apks_backup_honor, apks_backup_samsung, apks_backup_third_party, "
+            "etc. depending on the mode"
         ),
     )
     scope_group = parser.add_mutually_exclusive_group()
@@ -176,10 +198,19 @@ def main() -> None:
         action="store_true",
         help="Download only system app APKs",
     )
-    parser.add_argument(
+    vendor_group = parser.add_mutually_exclusive_group()
+    vendor_group.add_argument(
         "--honor",
         action="store_true",
         help="Download only Honor stock apps (com.hihonor.*, com.huawei.*, com.honor.*)",
+    )
+    vendor_group.add_argument(
+        "--samsung",
+        action="store_true",
+        help=(
+            "Download only Samsung stock apps "
+            "(com.samsung.*, com.sec.*, com.samsungaccessory.*, com.osp.*)"
+        ),
     )
     parser.add_argument(
         "--honor-prefix",
@@ -190,12 +221,23 @@ def main() -> None:
             "(default: %s)" % ", ".join(HONOR_PREFIXES)
         ),
     )
+    parser.add_argument(
+        "--samsung-prefix",
+        action="append",
+        metavar="PREFIX",
+        help=(
+            "Package prefix to treat as a Samsung app. Repeat to add more "
+            "(default: %s)" % ", ".join(SAMSUNG_PREFIXES)
+        ),
+    )
     args = parser.parse_args()
 
     if args.honor_prefix and not args.honor:
         parser.error("--honor-prefix requires --honor")
+    if args.samsung_prefix and not args.samsung:
+        parser.error("--samsung-prefix requires --samsung")
 
-    honor_prefixes = tuple(args.honor_prefix) if args.honor_prefix else HONOR_PREFIXES
+    vendor = vendor_selection(args)
     out_dir = Path(args.output) if args.output else Path(default_output_dir(args))
 
     ensure_adb_available()
@@ -206,11 +248,11 @@ def main() -> None:
     print(f"Mode: {describe_selection(args)}")
 
     packages = list_packages(third_party_only=args.third_party, system_only=args.system)
-    if args.honor:
-        packages = [pkg for pkg in packages if is_honor_package(pkg, honor_prefixes)]
+    if vendor:
+        packages = [pkg for pkg in packages if matches_prefixes(pkg, vendor[1])]
 
     if not packages:
-        print("No packages found." if not args.honor else "No Honor packages found on this device.")
+        print(f"No {vendor[0]} packages found on this device." if vendor else "No packages found.")
         return
 
     print(f"Found {len(packages)} packages. Starting download...")
